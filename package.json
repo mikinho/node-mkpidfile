@@ -1,7 +1,7 @@
 {
   "name": "mkpidfile",
-  "version": "1.0.1",
-  "description": "Helper module for creating, locking, writing and closing proper mkpidfiles.",
+  "version": "2.0.0",
+  "description": "Publish a PID file under an exclusive advisory lock on Linux and macOS.",
   "main": "mkpidfile.js",
   "scripts": {
     "test": "node --test test/regression.test.js",

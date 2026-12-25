@@ -109,7 +109,14 @@ module.exports = function(pidfile) {
     let fd;
     let published = false;
 
+    let released = false;
+
     function cleanup() {
+        if (released) {
+            return;
+        }
+        released = true;
+        process.removeListener("exit", cleanup);
         try {
             if (fd !== undefined) {
                 release(published ? filename : stage, fd, published ? contents : undefined);
@@ -130,6 +137,7 @@ module.exports = function(pidfile) {
         fs.renameSync(stage, filename);
         published = true;
         process.once("exit", cleanup);
+        return cleanup;
     } catch (error) {
         cleanup();
         throw error;

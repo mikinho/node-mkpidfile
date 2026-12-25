@@ -206,3 +206,19 @@ test("workers and missing paths skip locking", t => {
         assert.equal(fs.existsSync(file + ".lock"), false);
     `);
 });
+
+test("a failed startup can release and retry without leaking exit listeners", t => {
+    const file = fixture(t);
+    run(file, `
+        const count = process.listenerCount("exit");
+        const release = create(file);
+        release();
+        assert.equal(process.listenerCount("exit"), count);
+        assert.equal(fs.existsSync(file), false);
+        const retry = create(file);
+        release();
+        assert.throws(() => create(file), { code: "EEXIST" });
+        retry();
+        assert.equal(process.listenerCount("exit"), count);
+    `);
+});

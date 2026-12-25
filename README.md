@@ -14,6 +14,11 @@ of my Node servers.
 require("mkpidfile")("/run/myapp/myapp.pid");
 ```
 
+Version 2 replaces exclusive file creation with a native lock. A successful
+claim returns an idempotent release function. If startup fails, call it after
+stopping any partial work and before retrying. Otherwise leave the lock held
+until exit. Skipped calls return undefined.
+
 Call once in the primary process before starting work. Cluster workers and
 calls without a nonempty string skip creation. A competing call throws
 `EEXIST`. Other lock or filesystem failures propagate to the caller.
