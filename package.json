@@ -4,7 +4,8 @@
   "description": "Helper module for creating, locking, writing and closing proper mkpidfiles.",
   "main": "mkpidfile.js",
   "scripts": {
-    "test": "node --test test/regression.test.js"
+    "test": "node --test test/regression.test.js",
+    "build": "node-gyp rebuild"
   },
   "repository": {
     "type": "git",
@@ -21,5 +22,14 @@
   "bugs": {
     "url": "https://github.com/mikinho/node-mkpidfile/issues"
   },
-  "homepage": "https://github.com/mikinho/node-mkpidfile#readme"
+  "homepage": "https://github.com/mikinho/node-mkpidfile#readme",
+  "files": [
+    "mkpidfile.js",
+    "binding.gyp",
+    "src/lock.c",
+    "example/example.js"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
 }

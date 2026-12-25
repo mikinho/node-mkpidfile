@@ -8,32 +8,56 @@ Helper module for creating, locking, writing and closing proper pidfiles.
 I use for [monit](https://mmonit.com/wiki/Monit/FAQ#pidfile) based monitoring
 of my Node servers.
 
-The primary process creates the PID file exclusively in a trusted directory
-on a local filesystem. If the path already exists, the call throws with
-code `EEXIST` and leaves the file alone. This also applies to repeat calls
-in the same process. Cluster workers skip creation.
-
-On normal exit the process checks that the path and PID still belong to
-it before removing the file. Keep other writers from changing the directory
-during cleanup. This is an exclusive file claim, not an OS advisory lock.
-
-A crash or `SIGKILL` can leave a stale file. Stop automatic restarts, verify
-that no instance still owns the file, then remove the stale file before
-restarting. Do not remove it solely because a startup attempt failed.
-
-## Install
-
-    $ npm install --save mkpidfile
-
 ## Usage
 
 ```javascript
-
-// Setup signal handlers so process exit event can be triggered
-[ "SIGINT", "SIGTERM" ].forEach(signal => process.on(signal, process.exit));
-
-require("mkpidfile")("/var/run/example.pid");
+require("mkpidfile")("/run/myapp/myapp.pid");
 ```
+
+Call once in the primary process before starting work. Cluster workers and
+calls without a nonempty string skip creation. A competing call throws
+`EEXIST`. Other lock or filesystem failures propagate to the caller.
+
+## Runtime requirements
+
+Use a trusted, service-owned directory on a local Linux or macOS filesystem
+with working advisory `flock` locks. Reserve all three names for one service.
+
+- `myapp.pid` contains the decimal PID and newline for monitoring.
+- `myapp.pid.lock` is an empty private file. Never remove or replace it
+  while an instance might run. Its presence alone does not indicate ownership.
+- `myapp.pid.lock.tmp` stages the PID for an atomic rename.
+
+The service needs ordinary directory access to create, read, rename and
+remove its files. It needs no process inspection, signals, child processes
+or elevated privileges. The PID file uses mode 0644 subject to umask.
+The lock uses 0600. Two descriptors stay open for the life of the claim.
+Keep other writers out of this directory. Do not share paths across services,
+use network filesystems or pass the lock descriptor to child processes.
+
+The kernel releases the lock when the last descriptor closes, including
+after a crash or SIGKILL. The next owner replaces a leftover numeric or
+empty PID file without probing the PID, which may already have been reused.
+An interrupted staging file is recovered the same way. Unexpected contents,
+links and foreign-owned files block startup for manual inspection. On normal
+exit the owner removes its unchanged PID file before releasing the lock.
+A monitor can still see a stale PID between a crash and a restart.
+
+## Build and upgrade
+
+This version requires Node.js 18+ and a native Node-API addon. A normal
+`npm install` with build scripts enabled uses node-gyp, Python, make and a C
+compiler. For a source checkout run `npm run build` before `npm test`.
+With install scripts disabled, explicitly build this package in a trusted
+build environment for the target OS, architecture and libc. Include
+`build/Release/mkpidfile_lock.node` in the runtime image. The runtime needs
+permission to load that addon. No runtime compiler is required. Missing
+or incompatible bindings fail startup when a PID path is requested.
+
+**Stop all old instances and automatic restarts before upgrading or rolling
+back.** Verify the service is stopped and the three paths are reserved.
+Earlier versions do not participate in this lock. A live legacy PID file
+can be replaced by a new owner. Never mix locking protocols.
 
 ## Debugging
 

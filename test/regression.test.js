@@ -1,7 +1,8 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
+const { once } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -92,4 +93,116 @@ test("a write failure releases the claim and propagates the error", t => {
         create(file);
     `);
     assert.equal(fs.existsSync(file), false);
+});
+
+function crash(file, beforeRename = false) {
+    const child = spawnSync(process.execPath, ["-e", `
+        const die = () => process.kill(process.pid, "SIGKILL");
+        if (process.argv[3] === "stage") {
+            require("node:fs").renameSync = die;
+        }
+        require(process.argv[1])(process.argv[2]);
+        die();
+    `, require.resolve(".."), file, beforeRename ? "stage" : "published"], { timeout: 5000 });
+    assert.ifError(child.error);
+    assert.equal(child.signal, "SIGKILL", String(child.stderr));
+    return child.pid;
+}
+
+test("SIGKILL releases the lock and a restart replaces the orphan", t => {
+    const file = fixture(t);
+    const pid = crash(file);
+    assert.equal(fs.readFileSync(file, "utf8"), pid + os.EOL);
+    const lock = fs.statSync(file + ".lock");
+    assert.equal(lock.mode & 0o777, 0o600);
+    run(file, `
+        create(file);
+        assert.equal(fs.readFileSync(file, "utf8"), process.pid + require("node:os").EOL);
+        assert.throws(() => create(file), { code: "EEXIST" });
+    `);
+    assert.equal(fs.existsSync(file), false);
+    assert.equal(fs.statSync(file + ".lock").ino, lock.ino);
+});
+
+test("death before rename preserves the previous PID and permits retry", t => {
+    const file = fixture(t);
+    fs.writeFileSync(file, process.pid + os.EOL);
+    const pid = crash(file, true);
+    assert.equal(fs.readFileSync(file, "utf8"), process.pid + os.EOL);
+    assert.equal(fs.readFileSync(file + ".lock.tmp", "utf8"), pid + os.EOL);
+    run(file, 'process.kill = () => assert.fail("PID probe"); create(file);');
+    assert.equal(fs.existsSync(file + ".lock.tmp"), false);
+    assert.equal(fs.existsSync(file), false);
+});
+
+test("an empty interrupted claim is recoverable", t => {
+    const file = fixture(t);
+    fs.writeFileSync(file, "");
+    run(file, "create(file);");
+    assert.equal(fs.existsSync(file), false);
+});
+
+test("links at reserved paths are left alone", t => {
+    for (const suffix of ["", ".lock", ".lock.tmp"]) {
+        const file = fixture(t);
+        const target = file + ".other";
+        fs.writeFileSync(target, "");
+        fs.symlinkSync(target, file + suffix);
+        run(file, 'assert.throws(() => create(file));');
+        assert.equal(fs.readlinkSync(file + suffix), target);
+        fs.unlinkSync(file + suffix);
+        fs.linkSync(target, file + suffix);
+        run(file, 'assert.throws(() => create(file), { code: "EEXIST" });');
+        assert.equal(fs.statSync(target).nlink, 2);
+    }
+});
+
+test("only one concurrent restart can replace an orphan", async t => {
+    const file = fixture(t);
+    crash(file);
+    const children = Array.from({ length: 6 }, () => spawn(process.execPath, ["-e", `
+        process.on("message", () => {
+            try {
+                require(process.argv[1])(process.argv[2]);
+                process.send("owner");
+            } catch (error) {
+                process.send(error.code);
+            }
+        });
+    `, require.resolve(".."), file], { stdio: ["ignore", "ignore", "inherit", "ipc"], timeout: 10000 }));
+    const exits = children.map(child => once(child, "exit"));
+    try {
+        const results = await Promise.all(children.map(child => {
+            const response = Promise.race([
+                once(child, "message").then(([message]) => message),
+                once(child, "exit").then(() => "early exit")
+            ]);
+            child.send("start");
+            return response;
+        }));
+        assert.equal(results.filter(result => result === "EEXIST").length, children.length - 1);
+        const owner = children[results.indexOf("owner")];
+        assert.ok(owner);
+        assert.equal(fs.readFileSync(file, "utf8"), owner.pid + os.EOL);
+    } finally {
+        for (const child of children) {
+            if (child.connected) {
+                child.disconnect();
+            }
+        }
+        await Promise.all(exits);
+    }
+    assert.equal(fs.existsSync(file), false);
+});
+
+test("workers and missing paths skip locking", t => {
+    const file = fixture(t);
+    run(file, `
+        create();
+        create("");
+        create(42);
+        require("node:cluster").isPrimary = false;
+        create(file);
+        assert.equal(fs.existsSync(file + ".lock"), false);
+    `);
 });
