@@ -14,64 +14,56 @@
 const cluster = require("cluster");
 const fs = require("fs");
 const os = require("os");
+const path = require("path");
 const util = require("util");
 const debuglog = util.debuglog("mkpidfile");
 
 /**
- * Closes and removes a pidfile on process exit
- *
- * @param {string} pidfile - Path to the pidfile.
- * @param {number} fd - Integer file descriptor of the pidfile.
- * @private
+ * Keep the descriptor open until cleanup so a replacement at the same
+ * path cannot reuse the original inode. Only unlink our own claim.
  */
-function onExit(pidfile, fd) {
+function release(pidfile, fd, expected) {
     try {
-        const stat = fs.fstatSync(fd);
-
-        // skip deleting, we've already been deleted
-        if (!stat.nlink) {
-            debuglog("Our pidfile has already been deleted.");
-            return;
+        const owned = fs.fstatSync(fd, { bigint: true });
+        if (expected) {
+            const contents = Buffer.alloc(expected.length);
+            if (owned.size !== BigInt(expected.length) ||
+                fs.readSync(fd, contents, 0, contents.length, 0) !== contents.length ||
+                !contents.equals(expected)) {
+                return;
+            }
         }
 
-        // todo: fs.funlink
-        fs.unlinkSync(pidfile);
-
-        debuglog("Unlinked pidfile '%s' for process %d", pidfile, process.pid);
-    } catch (ex) {
-        debuglog(ex);
+        const current = fs.lstatSync(pidfile, { bigint: true });
+        if (owned.dev === current.dev && owned.ino === current.ino) {
+            fs.unlinkSync(pidfile);
+        }
+    } catch (error) {
+        debuglog(error);
+    } finally {
+        fs.closeSync(fd);
     }
 }
 
 /**
- * Opens (or creates) a file specified by the pidfile argument, locks it
- * and writes the current process PID into it. File is unlinked on normal
- * process termination.
+ * Claim a new PID file for the primary process. An existing path raises
+ * EEXIST, including a stale file left behind by an unclean shutdown.
  *
  * @param {string} pidfile - Path to the pidfile.
  */
-module.exports = exports = function(pidfile) {
-    if (!cluster.isMaster) {
-        debuglog("Skipping pidfile creation since we are a worker process.");
+module.exports = function(pidfile) {
+    if (!cluster.isMaster || !pidfile || typeof pidfile !== "string") {
         return;
     }
 
-    if (!pidfile || "string" !== typeof pidfile) {
-        debuglog("No pidfile path provided so we have nothing to do.");
-        return;
+    const filename = path.resolve(pidfile);
+    const contents = Buffer.from(process.pid + os.EOL);
+    const fd = fs.openSync(filename, "wx+", 0o644);
+    try {
+        fs.writeFileSync(fd, contents);
+        process.once("exit", () => release(filename, fd, contents));
+    } catch (error) {
+        release(filename, fd);
+        throw error;
     }
-
-    debuglog("Creating pidfile '%s' for process %d", pidfile, process.pid);
-
-    // get the file descriptor of the pidfile to be created or truncated
-    const fd = fs.openSync(pidfile, "w+", 0o644);
-    fs.writeSync(fd, `${process.pid}${os.EOL}`, 0, "ascii");
-
-    // delete our pidfile on exit
-    process.on("exit", () => {
-        onExit(pidfile, fd);
-
-        // close our file descriptor
-        fs.closeSync(fd);
-    });
 };
